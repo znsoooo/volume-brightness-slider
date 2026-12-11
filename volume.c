@@ -6,8 +6,7 @@
  * 窗口、滑块与交互由 main.c 统一实现。
  *
  * 对外接口（由 main.c 声明并调用）：
- *   vol_init / vol_uninit / vol_available
- *   vol_get / vol_set / vol_toggle_mute
+ *   vol_init / vol_uninit / vol_available / vol_get / vol_set
  * ========================================================================== */
 
 #ifndef UNICODE
@@ -102,12 +101,4 @@ void vol_set(int level)
     if (level > 100) level = 100;
     if (g_vol)
         g_vol->lpVtbl->SetMasterVolumeLevelScalar(g_vol, (float)level / 100.0f, NULL);
-}
-
-void vol_toggle_mute(void)
-{
-    if (!g_vol) return;
-    BOOL muted = FALSE;
-    if (SUCCEEDED(g_vol->lpVtbl->GetMute(g_vol, &muted)))
-        g_vol->lpVtbl->SetMute(g_vol, !muted, NULL);
 }

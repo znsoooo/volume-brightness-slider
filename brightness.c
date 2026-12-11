@@ -6,8 +6,8 @@
  * 窗口、滑块与交互由 main.c 统一实现。
  *
  * 对外接口（由 main.c 声明并调用）：
- *   bri_init / bri_uninit / bri_count / bri_desc / bri_current / bri_next
- *   bri_get / bri_set / bri_settled
+ *   bri_init / bri_uninit / bri_count
+ *   bri_get / bri_set / bri_settled / bri_fail_reason
  *
  * 说明：亮度走 VESA MCCS / DDC/CI，需要显示器本身支持并在 OSD 中开启 DDC/CI。
  * ========================================================================== */
@@ -53,6 +53,12 @@ static int           g_count = 0;
 static int           g_cur   = 0;   /* 当前控制的显示器索引 */
 static DWORD         g_lastSetTick = 0;
 
+/* 初始化时的诊断信息：用于亮度不可用时向用户说明原因 */
+static BOOL          g_sawPhysical = FALSE;   /* 是否枚举到物理显示器 */
+static BOOL          g_sawCapable  = FALSE;   /* 是否有显示器支持 MC_CAPS_BRIGHTNESS */
+static BOOL          g_readFail    = FALSE;   /* 支持能力但读取亮度值失败 */
+static const WCHAR  *g_failReason  = NULL;    /* NULL 表示亮度可用 */
+
 /* ---------------------------------------------------------------------------
  * 百分比 <-> 显示器实际亮度值（各显示器 min/max 不同）
  * ------------------------------------------------------------------------ */
@@ -84,6 +90,7 @@ static BOOL CALLBACK EnumMonProc(HMONITOR hMon, HDC hdc, LPRECT rc, LPARAM lp)
     DWORD n = 0;
     if (!GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, &n) || n == 0)
         return TRUE;
+    g_sawPhysical = TRUE;
 
     LPPHYSICAL_MONITOR arr = (LPPHYSICAL_MONITOR)malloc(n * sizeof(PHYSICAL_MONITOR));
     if (!arr) return TRUE;
@@ -95,6 +102,7 @@ static BOOL CALLBACK EnumMonProc(HMONITOR hMon, HDC hdc, LPRECT rc, LPARAM lp)
 
             if (GetMonitorCapabilities(arr[i].hPhysicalMonitor, &caps, &ct) &&
                 (caps & MC_CAPS_BRIGHTNESS)) {
+                g_sawCapable = TRUE;
                 DWORD min = 0, cur = 0, max = 0;
                 if (GetMonitorBrightness(arr[i].hPhysicalMonitor, &min, &cur, &max) &&
                     max > min && g_count < MAX_MONITORS) {
@@ -106,6 +114,9 @@ static BOOL CALLBACK EnumMonProc(HMONITOR hMon, HDC hdc, LPRECT rc, LPARAM lp)
                             PHYSICAL_MONITOR_DESCRIPTION_SIZE - 1);
                     m->desc[PHYSICAL_MONITOR_DESCRIPTION_SIZE - 1] = L'\0';
                     supported = TRUE;   /* 句柄保留，退出时统一销毁 */
+                }
+                else {
+                    g_readFail = TRUE;
                 }
             }
 
@@ -123,7 +134,27 @@ static BOOL CALLBACK EnumMonProc(HMONITOR hMon, HDC hdc, LPRECT rc, LPARAM lp)
  * ------------------------------------------------------------------------ */
 int bri_init(void)
 {
-    EnumDisplayMonitors(NULL, NULL, EnumMonProc, 0);
+    g_sawPhysical = FALSE;
+    g_sawCapable  = FALSE;
+    g_readFail    = FALSE;
+    g_failReason  = NULL;
+
+    if (!EnumDisplayMonitors(NULL, NULL, EnumMonProc, 0))
+        g_failReason = L"系统无法枚举显示器（API 调用失败）";
+
+    if (g_count > 0) {
+        g_failReason = NULL;
+    }
+    else if (!g_failReason) {
+        if (g_readFail)
+            g_failReason = L"显示器支持亮度调节，但读取当前亮度失败";
+        else if (g_sawCapable)
+            g_failReason = L"检测到支持亮度调节的显示器，但无法获取有效亮度范围";
+        else if (g_sawPhysical)
+            g_failReason = L"显示器不支持 DDC/CI 亮度调节，请在显示器 OSD 菜单中开启 DDC/CI 或确认硬件支持";
+        else
+            g_failReason = L"未检测到物理显示器（可能处于远程桌面或虚拟显示器环境）";
+    }
     return g_count;
 }
 
@@ -138,24 +169,6 @@ void bri_uninit(void)
 int bri_count(void)
 {
     return g_count;
-}
-
-const WCHAR *bri_desc(int index)
-{
-    if (index < 0 || index >= g_count) return L"";
-    return g_mons[index].desc;
-}
-
-int bri_current(void)
-{
-    return g_cur;
-}
-
-int bri_next(void)
-{
-    if (g_count <= 1) return g_cur;
-    g_cur = (g_cur + 1) % g_count;
-    return g_cur;
 }
 
 int bri_get(void)
@@ -180,4 +193,10 @@ void bri_set(int pct)
 int bri_settled(void)
 {
     return (GetTickCount() - g_lastSetTick) >= SETTLE_MS;
+}
+
+/* 亮度不可用时的原因说明（供 main.c 启动时弹窗提示） */
+const WCHAR *bri_fail_reason(void)
+{
+    return g_failReason ? g_failReason : L"未知原因";
 }
