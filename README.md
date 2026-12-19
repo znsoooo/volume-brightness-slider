@@ -26,7 +26,7 @@
 | 边缘唤出 | 鼠标移到屏幕右边缘、对应隐藏前纵坐标范围内，窗口从隐藏位置滑回贴近屏幕右侧并再保持 2 秒 |
 | 多显示器 | 检测到多个显示器时不启用隐藏策略，窗口常驻显示 |
 
-界面只保留每列滑块上方的**"音量 / 亮度"标签和百分比**，两个滑块之间以及与窗口左右边缘各留 4px 间距（底部同样 4px），没有分隔线、显示器名称、操作提示等多余元素。窗口不在任务栏显示。若显示器不支持 DDC/CI 亮度调节，右侧滑块**完全不显示**，窗口自动缩窄为单列，并在启动时弹出对话框说明具体原因。
+每列滑块上方显示一个透明底色图标——左边灰色喇叭、右边灰色太阳。两个滑块之间以及与窗口左右边缘各留 4px 间距（底部同样 4px），没有分隔线、显示器名称、操作提示等多余元素。窗口不在任务栏显示。若显示器不支持 DDC/CI 亮度调节，右侧滑块和图标**完全不显示**，窗口自动缩窄为单列，并在启动时弹出对话框说明具体原因。
 
 ## 三、实现要点
 
@@ -35,6 +35,7 @@
 - **滑块方向**：Win32 的**纵向** Trackbar 默认值在顶部、最大值在底部。`main.c` 用 `百分比 = 100 - 滑块位置` 反转，使"滑块在上 = 数值大"。若在你的系统上方向相反，把 `main.c` 中的 `#define INVERT_SLIDER 1` 改为 `0` 即可。
 - **滑块通知**：Trackbar 拖动时向父窗口发送 `WM_VSCROLL`（`lParam` 为控件句柄），`main.c` 据此更新数值并调用对应模块设置；已去掉滚轮、右键、双击、工具提示等其余交互。
 - **紧凑布局**：用 `AdjustWindowRectEx` 按实际显示的列数反推窗口尺寸，客户区宽度 = 列数 × `COL_W` + (列数+1) × `GAP`（左右边缘及列间各留 `GAP`=4px，底部 `TRACK_BOTTOM`=4px）。窗口处理 `WM_GETMINMAXINFO` 把 `ptMinTrackSize.x/y` 降到 10，覆盖系统默认约 130px 的最小宽度限制，保证按列宽算出的尺寸真正生效。窗口以一个不显示的宿主(owner)窗口为 owner，因此不在任务栏显示，但仍保留标准标题栏与关闭按钮。
+- **图标**：`main.c` 顶部的 `g_volAlpha[]` / `g_briAlpha[]` 是从参考图片提取的 alpha 蒙版，音量 17×17、亮度 21×21。`DrawAlphaIcon()` 用固定灰色 `ICON_GRAY` 配合 alpha 生成 32bpp DIB，再用 `AlphaBlend`（`msimg32.lib`）叠加，实现透明底灰色图标。要改图标深浅改 `ICON_GRAY`（0~255），要换图标替换这两个数组即可。
 - **故障隔离**：音量与亮度子系统独立初始化。某一项不可用时**隐藏对应滑块**并缩窄窗口，另一项照常工作；亮度不可用还会通过 `bri_fail_reason()` 给出具体原因（未检测到物理显示器 / 不支持 DDC/CI / 读取亮度失败等）并在启动时弹窗；两者都不可用才报错退出。
 - **防跳回**：DDC/CI 设置约需 50ms 生效，亮度滑块在设置后 900ms 内由亮度模块判定为"未稳定"并跳过定时回读，避免被旧值拉回；音量同步不受影响。
 - **自动隐藏 / 边缘唤出**：150ms 定时器用 `GetCursorPos` 轮询鼠标位置（不依赖窗口鼠标消息，因此窗口移出屏幕后仍能检测）；启动时多于一个显示器时置 `g_autoHide=0`，关闭隐藏/唤出功能。
@@ -51,14 +52,14 @@ Windows 上安装 [MSYS2](https://www.msys2.org/) 并确保 `gcc` 在 PATH 中�
 gcc -std=c99 -Wall -Wextra -O2 -municode -mwindows \
     main.c volume.c brightness.c \
     -o volume_brightness_slider.exe \
-    -lole32 -ldxva2 -lcomctl32 -luser32 -lgdi32
+    -lole32 -ldxva2 -lcomctl32 -luser32 -lgdi32 -lmsimg32
 ```
 
 ### 4.2 MSVC
 
 ```bat
 cl /W4 /O2 /DUNICODE /D_UNICODE main.c volume.c brightness.c ^
-   /link /SUBSYSTEM:WINDOWS ole32.lib dxva2.lib comctl32.lib user32.lib gdi32.lib
+   /link /SUBSYSTEM:WINDOWS ole32.lib dxva2.lib comctl32.lib user32.lib gdi32.lib msimg32.lib
 ```
 
 代码已通过 `#pragma comment(lib, ...)` 声明所需库，用 IDE 建空项目把三个 `.c` 都加入编译也可。

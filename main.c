@@ -10,6 +10,9 @@
  *       亮度的 DDC/CI 封装在 brightness.c。
  *       三个源文件一起编译链接为【一个】可执行程序。
  *
+ * 界面：滑块上方各显示一个图标（音量喇叭 / 亮度太阳，透明底灰色），
+ *       不再显示汉字标签和百分比数字。
+ *
  * 交互：
  *   拖动滑块        —— 左调音量，右调亮度
  *   标题栏关闭按钮  —— 退出
@@ -86,30 +89,28 @@ enum { SLIDE_SHOWN, SLIDE_HIDDEN };
 
 /* 紧凑布局：滑块与窗口左右边缘、滑块彼此之间均留 GAP，底部留 TRACK_BOTTOM */
 #define COL_W           28
-#define CLIENT_H        224
+#define CLIENT_H        210
 #define TRACK_BOTTOM    4
 #define GAP             4
 #define MARGIN          8
 
-/* 字号（像素高度，对应 CreateFontW 第一个参数；同时作为文字区高度） */
-#define FONT_LABEL_PX   20      /* 音量亮度标签字号 */
-#define FONT_PCT_PX     22      /* 百分比数字字号 */
+/* 图标：滑块上方只显示音量/亮度图标，尺寸为正方形（两者独立设置） */
+#define ICON_PX_VOL     17      /* 音量图标边长（像素） */
+#define ICON_PX_BRI     21      /* 亮度图标边长（像素） */
 
-/* 纵向间距（像素）：以下三个宏都表示"空隙"，不是绝对坐标
- *   LABEL_TOP    —— 窗口上边缘 到 标签文字顶边
- *   LABEL_BOTTOM —— 标签文字底边 到 百分比文字顶边
- *   TRACK_TOP    —— 百分比文字底边 到 滑块顶边
+/* 纵向间距（像素）：表示"空隙"，不是绝对坐标
+ *   ICON_TOP  —— 窗口上边缘 到 图标顶边
+ *   ICON_GAP  —— 图标底边 到 滑块顶边
  * 改这里即可调整疏密，下面的派生宏会自动算出绝对位置。 */
-#define LABEL_TOP       4
-#define LABEL_BOTTOM    0
-#define TRACK_TOP       4
+#define ICON_TOP        6
+#define ICON_GAP        6
 
-/* 由间距 + 字号派生的绝对 Y（供绘制与滑块定位共用，无需手动修改） */
-#define Y_LABEL_TOP     (LABEL_TOP)
-#define Y_LABEL_BOT     (Y_LABEL_TOP + FONT_LABEL_PX)
-#define Y_PCT_TOP       (Y_LABEL_BOT + LABEL_BOTTOM)
-#define Y_PCT_BOT       (Y_PCT_TOP + FONT_PCT_PX)
-#define Y_TRACK_TOP     (Y_PCT_BOT + TRACK_TOP)
+/* 由间距 + 图标尺寸派生的绝对 Y（供绘制与滑块定位共用，无需手动修改） */
+#define Y_ICON_TOP      (ICON_TOP)               /* 较高图标（亮度）的顶边 */
+/* 音量图标较小，下移半个尺寸差，使两个图标的中心在同一水平线上 */
+#define Y_ICON_VOL_TOP  (Y_ICON_TOP + (ICON_PX_BRI - ICON_PX_VOL) / 2)
+#define Y_ICON_BOT      (Y_ICON_TOP + ICON_PX_BRI)  /* 以较高图标为准 */
+#define Y_TRACK_TOP     (Y_ICON_BOT + ICON_GAP)   /* = 6+21+6 = 33 */
 
 /* 纵向 Trackbar：顶部位置为 0，底部为 100；反转后"顶部 = 100%"。 */
 #define INVERT_SLIDER   1
@@ -119,9 +120,64 @@ enum { SLIDE_SHOWN, SLIDE_HIDDEN };
  * ------------------------------------------------------------------------ */
 static HWND      g_trackVol   = NULL;
 static HWND      g_trackBri   = NULL;
-static HFONT     g_fontLabel  = NULL;   /* 放大的"音量/亮度"标题字体 */
-static HFONT     g_fontPct    = NULL;   /* 百分比数字字体 */
 static HINSTANCE g_inst       = NULL;
+
+/* 图标 alpha 通道（自下而上）：由附件图标提取、转灰、去 A 后生成。
+ * 音量 17x17、亮度 21x21；绘制时以固定灰色 + 该 alpha 做 AlphaBlend。 */
+static const unsigned char g_volAlpha[ICON_PX_VOL * ICON_PX_VOL] = {
+       0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+       0,    0,    0,    0,    0,    0,    0,   45,  204,  181,    0,    0,    0,    0,    0,    0,
+       0,    0,    0,    0,    0,    0,    0,   72,  218,  255,  205,    0,    0,    0,    0,   45,
+     151,   38,    0,    0,    0,    0,    0,  111,  237,  255,  253,  200,    0,    0,    0,    0,
+      44,  246,  117,    0,    0,   88,  135,  170,  251,  255,  247,  255,  203,    0,    0,   69,
+      54,    0,  167,  183,    0,   36,  237,  255,  255,  253,  252,  253,  255,  203,    0,    0,
+     155,  195,    0,   95,  234,   37,   77,  253,  250,  250,  253,  255,  252,  255,  202,    0,
+       0,  108,  234,   43,   32,  234,   82,   69,  251,  252,  254,  255,  255,  252,  255,  202,
+       0,    0,   67,  238,   73,    0,  223,   86,   88,  250,  254,  254,  255,  255,  252,  255,
+     202,    0,    0,   56,  244,   84,    0,  222,   89,   91,  252,  251,  253,  255,  255,  252,
+     255,  202,    0,    0,   61,  235,   73,    0,  226,   68,   79,  255,  251,  250,  252,  255,
+     252,  255,  202,    0,    0,  120,  227,   29,   61,  240,   54,   27,  201,  250,  255,  255,
+     251,  252,  255,  203,    0,    0,  167,  172,    0,  117,  231,    0,    0,   44,   96,  135,
+     220,  255,  247,  255,  204,    0,    0,   59,   43,    0,  188,  176,    0,    0,    0,    0,
+       0,   58,  211,  255,  253,  192,    0,    0,    0,    0,   56,  240,  100,    0,    0,    0,
+       0,    0,    0,   51,  190,  255,  197,    0,    0,    0,    0,   43,  115,   26,    0,    0,
+       0,    0,    0,    0,    0,   29,  193,  172,    0,    0,    0,    0,    0,    0,    0,    0,
+       0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+       0
+
+};
+
+static const unsigned char g_briAlpha[ICON_PX_BRI * ICON_PX_BRI] = {
+       0,    0,    0,    0,    0,    0,    0,    0,    0,    0,   47,    0,    0,    0,    0,    0,
+       0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,   53,  199,
+      81,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+       0,    0,    0,   79,  255,  141,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+       0,    0,   51,  131,   52,    0,    0,    0,   38,  209,  105,    0,    0,    0,   29,  122,
+      81,    0,    0,    0,    0,    0,    0,   62,  229,  213,   73,    0,    0,    0,   26,    0,
+       0,    0,   43,  174,  248,  113,    0,    0,    0,    0,    0,    0,    0,  126,  230,  113,
+       0,   65,   99,   92,   95,   76,    0,   60,  205,  166,   34,    0,    0,    0,    0,    0,
+       0,    0,    0,   69,   47,   78,  209,  255,  255,  255,  224,  125,   34,   59,   33,    0,
+       0,    0,    0,    0,    0,    0,    0,    0,    0,   75,  241,  255,  251,  250,  250,  254,
+     255,  108,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,   39,  184,  254,
+     242,  252,  253,  252,  243,  250,  229,   77,    0,    0,    0,    0,    0,    0,   78,  140,
+     139,    0,   62,  225,  254,  249,  255,  255,  255,  254,  249,  255,   96,    0,  108,  132,
+      88,    0,    0,  154,  252,  255,   60,   56,  236,  255,  250,  255,  255,  255,  253,  250,
+     255,   91,   30,  216,  255,  192,   35,    0,    0,   49,   62,    0,   69,  225,  254,  249,
+     255,  255,  255,  252,  249,  255,  101,    0,   35,   60,   37,    0,    0,    0,    0,    0,
+       0,   31,  172,  255,  241,  249,  250,  250,  242,  253,  212,   65,    0,    0,    0,    0,
+       0,    0,    0,    0,    0,    0,    0,   44,  205,  255,  255,  255,  255,  255,  242,   80,
+       0,    0,    0,    0,    0,    0,    0,    0,    0,    0,   29,  122,   78,   51,  164,  220,
+     240,  232,  179,   74,   47,  113,   51,    0,    0,    0,    0,    0,    0,    0,   39,  168,
+     253,  113,    0,   30,   64,   58,   68,   40,    0,   63,  233,  207,   57,    0,    0,    0,
+       0,    0,    0,   79,  219,  167,   35,    0,    0,    0,   61,    0,    0,    0,   25,  135,
+     230,  118,    0,    0,    0,    0,    0,    0,   34,   82,   31,    0,    0,    0,   75,  255,
+     120,    0,    0,    0,    0,   71,   53,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+       0,    0,    0,   71,  253,  120,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+       0,    0,    0,    0,    0,    0,    0,    0,   40,  160,   65,    0,    0,    0,    0,    0,
+       0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+       0,    0,    0,    0,    0,    0,    0,    0,    0
+
+};
 
 static int       g_showVol    = 0;      /* 音量滑块是否显示 */
 static int       g_showBri    = 0;      /* 亮度滑块是否显示（硬件不支持时为 0） */
@@ -160,6 +216,58 @@ static int PctToPos(int pct)
 static int ColX(int col)
 {
     return GAP + col * (COL_W + GAP);
+}
+
+/* ---------------------------------------------------------------------------
+ * 绘制透明灰色图标
+ *   alpha 数据为自下而上的灰度蒙版（尺寸由 px 参数指定）；用固定灰色作源、
+ *   把 alpha 写进 32bpp DIB 的 alpha 通道，再用 AlphaBlend 叠加到窗口。
+ *   注意：AC_SRC_ALPHA 要求源 RGB 已经"预乘 alpha"（RGB = 灰 * alpha / 255），
+ *   若直接把 RGB 固定为灰值，半透明像素会出现彩色杂点（花屏）。
+ * ------------------------------------------------------------------------ */
+#define ICON_GRAY  110      /* 图标灰色深浅（0~255） */
+
+static void DrawAlphaIcon(HDC dc, int x, int y, const unsigned char *alpha, int px)
+{
+    int n = px * px;
+    BITMAPINFO bi;
+    ZeroMemory(&bi, sizeof(bi));
+    bi.bmiHeader.biSize     = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth    = px;
+    bi.bmiHeader.biHeight   = px;   /* 正：自下而上 DIB */
+    bi.bmiHeader.biPlanes   = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    void *bits = NULL;
+    HBITMAP hbmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!hbmp || !bits) return;
+
+    unsigned char *p = (unsigned char *)bits;
+    for (int i = 0; i < n; i++) {
+        int a = alpha[i];
+        /* 预乘 alpha：RGB 必须先乘以 a/255，否则 AlphaBlend 在半透明
+         * 像素上会产生偏色/彩色噪点。三个通道相同 => 仍是中性灰。 */
+        unsigned char v = (unsigned char)(ICON_GRAY * a / 255);
+        p[i * 4 + 0] = v;                 /* B */
+        p[i * 4 + 1] = v;                 /* G */
+        p[i * 4 + 2] = v;                 /* R */
+        p[i * 4 + 3] = (unsigned char)a;  /* A */
+    }
+
+    HDC mem = CreateCompatibleDC(dc);
+    HGDIOBJ old = SelectObject(mem, hbmp);
+    BLENDFUNCTION bf;
+    bf.BlendOp             = AC_SRC_OVER;
+    bf.BlendFlags          = 0;
+    bf.SourceConstantAlpha = 255;
+    bf.AlphaFormat         = AC_SRC_ALPHA;   /* 使用源每像素 alpha */
+    AlphaBlend(dc, x, y, px, px,
+               mem, 0, 0, px, px, bf);
+
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    DeleteObject(hbmp);
 }
 
 /* ---------------------------------------------------------------------------
@@ -204,13 +312,6 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     switch (m) {
     case WM_CREATE: {
-        g_fontLabel = CreateFontW(FONT_LABEL_PX, 0, 0, 0, FW_BOLD, 0, 0, 0,
-            DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
-        g_fontPct = CreateFontW(FONT_PCT_PX, 0, 0, 0, FW_BOLD, 0, 0, 0,
-            DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-
         RECT client;
         GetClientRect(h, &client);
         int trackH = client.bottom - Y_TRACK_TOP - TRACK_BOTTOM;
@@ -348,43 +449,22 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
         HDC dc = BeginPaint(h, &ps);
         RECT rc;
         GetClientRect(h, &rc);
-        /* 显式擦除整块客户区，确保旧百分比文字不会残留叠加 */
+        /* 擦除整块客户区背景 */
         FillRect(dc, &rc, (HBRUSH)(COLOR_WINDOW + 1));
-        SetBkMode(dc, TRANSPARENT);
 
-        WCHAR buf[32];
-        HFONT of = (HFONT)SelectObject(dc, g_fontLabel);
+        /* 滑块上方只画图标，居中于各自列 */
         int col = 0;
-
         if (g_showVol) {
-            RECT rLabel = { ColX(col), Y_LABEL_TOP, ColX(col) + COL_W, Y_LABEL_BOT };
-            RECT rPct   = { ColX(col), Y_PCT_TOP, ColX(col) + COL_W, Y_PCT_BOT };
-            SetTextColor(dc, RGB(60, 60, 60));
-            DrawTextW(dc, L"音量", -1, &rLabel, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            SetTextColor(dc, RGB(20, 100, 220));
-            SelectObject(dc, g_fontPct);
-            if (g_lastVol >= 0) swprintf(buf, 32, L"%d%%", g_lastVol);
-            else                wcscpy(buf, L"--");
-            DrawTextW(dc, buf, -1, &rPct, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            SelectObject(dc, g_fontLabel);
+            int ix = ColX(col) + (COL_W - ICON_PX_VOL) / 2;
+            DrawAlphaIcon(dc, ix, Y_ICON_VOL_TOP, g_volAlpha, ICON_PX_VOL);
             col++;
         }
-
         if (g_showBri) {
-            RECT rLabel = { ColX(col), Y_LABEL_TOP, ColX(col) + COL_W, Y_LABEL_BOT };
-            RECT rPct   = { ColX(col), Y_PCT_TOP, ColX(col) + COL_W, Y_PCT_BOT };
-            SetTextColor(dc, RGB(60, 60, 60));
-            DrawTextW(dc, L"亮度", -1, &rLabel, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            SetTextColor(dc, RGB(20, 100, 220));
-            SelectObject(dc, g_fontPct);
-            if (g_lastBri >= 0) swprintf(buf, 32, L"%d%%", g_lastBri);
-            else                wcscpy(buf, L"--");
-            DrawTextW(dc, buf, -1, &rPct, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            SelectObject(dc, g_fontLabel);
+            int ix = ColX(col) + (COL_W - ICON_PX_BRI) / 2;
+            DrawAlphaIcon(dc, ix, Y_ICON_TOP, g_briAlpha, ICON_PX_BRI);
             col++;
         }
 
-        SelectObject(dc, of);
         EndPaint(h, &ps);
         return 0;
     }
@@ -404,8 +484,6 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_DESTROY:
         KillTimer(h, ID_TIMER);
         KillTimer(h, ID_ANIM_TIMER);
-        if (g_fontLabel) DeleteObject(g_fontLabel);
-        if (g_fontPct)   DeleteObject(g_fontPct);
         vol_uninit();
         bri_uninit();
         PostQuitMessage(0);
@@ -504,7 +582,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     wc.lpfnWndProc   = WndProc;
     wc.hInstance     = inst;
     wc.hCursor       = LoadCursorW(NULL, IDC_ARROW);
-    /* 背景画刷：让 BeginPaint 每次重绘前擦除旧内容，避免多次 DrawText 数字叠加成色块 */
+    /* 背景画刷：让 BeginPaint 每次重绘前擦除旧内容，保证图标重绘不残留 */
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = WND_CLASS;
 
