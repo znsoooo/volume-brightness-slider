@@ -16,10 +16,12 @@
  * 交互：
  *   拖动滑块        —— 左调音量，右调亮度
  *   标题栏关闭按钮  —— 退出
- *   自动隐藏        —— 鼠标离开窗口及其右侧至屏幕边缘的区域持续 2 秒后，
- *                      窗口从当前位置直接向右滑出屏幕（保留当前 Y）
- *   边缘唤出        —— 鼠标移到屏幕右边缘、对应隐藏前纵坐标范围内时，
- *                      从隐藏位置向左滑回贴近屏幕右侧（Y 保持隐藏前的 Y），再保持 2 秒
+ *   拖动吸附        —— 拖动窗口松手时若离某侧屏幕边缘不足 MARGIN（或拖出屏幕），
+ *                      自动吸附到距该侧边缘正好 MARGIN 的位置
+ *   自动隐藏        —— 窗口贴在屏幕左/右边缘（距离不超过 MARGIN）且鼠标离开
+ *                      满 2 秒后，向该侧滑出屏幕；停在屏幕中间时不隐藏
+ *   边缘唤出        —— 鼠标移到停靠侧屏幕边缘、隐藏前纵坐标范围内时，
+ *                      滑回隐藏前的原始位置（X/Y 均恢复），再保持 2 秒
  *   多显示器        —— 检测到多个显示器时不启用自动隐藏/唤出，窗口常驻
  *   若显示器不支持亮度调节，右侧滑块不显示，并在启动时说明原因。
  *
@@ -78,14 +80,16 @@ const WCHAR *bri_fail_reason(void);  /* 亮度不可用时的原因说明 */
 #define ID_ANIM_TIMER   1004    /* 滑入/滑出动画 */
 
 /* 自动隐藏交互参数 */
-#define IDLE_MS         2000    /* 鼠标离开"不隐藏区域"持续多久后滑出 */
+#define IDLE_MS         2000    /* 窗口靠边且鼠标离开多久后滑出 */
 #define ANIM_MS         16      /* 动画帧间隔 */
 #define SLIDE_STEP      16      /* 每帧水平移动像素 */
-#define EDGE_W          16      /* 屏幕右边缘唤出触发带宽度 */
+#define EDGE_W          16      /* 屏幕左右边缘唤出触发带宽度 */
 #define EDGE_TOL        12      /* 纵坐标容差（隐藏前窗口上下各放宽） */
 
 /* 滑动状态 */
 enum { SLIDE_SHOWN, SLIDE_HIDDEN };
+/* 停靠侧：决定向哪一侧滑出、从哪一侧唤出 */
+enum { DOCK_RIGHT, DOCK_LEFT };
 
 /* 紧凑布局：滑块与窗口左右边缘、滑块彼此之间均留 GAP，底部留 TRACK_BOTTOM */
 #define COL_W           28
@@ -195,8 +199,10 @@ static int       g_slideStep = 0;             /* 动画方向步长（+右/-左�
 static DWORD     g_idleSince  = 0;            /* 鼠标离开"不隐藏区域"的起始时刻 */
 static int       g_mouseInside = 0;           /* 上一帧鼠标是否在新进入边缘带（用于边沿触发唤出） */
 static int       g_homeX = 0, g_homeY = 0;    /* 窗口停靠的原始位置（右下角） */
-static int       g_hiddenX = 0;               /* 隐藏位置（屏幕外） */
+static int       g_hiddenX = 0;               /* 当前停靠侧的隐藏位置（屏幕外 X） */
+static int       g_hideX = 0;                 /* 隐藏前窗口的 X：唤出时回到该横坐标 */
 static int       g_hideY = 0;                 /* 隐藏前窗口的 Y：唤出时回到该纵坐标 */
+static int       g_dockSide = DOCK_RIGHT;     /* 窗口当前停靠侧：右/左 */
 static int       g_autoHide = 1;              /* 多显示器时置 0，禁用隐藏策略 */
 
 /* ---------------------------------------------------------------------------
@@ -273,31 +279,60 @@ static void DrawAlphaIcon(HDC dc, int x, int y, const unsigned char *alpha, int 
 /* ---------------------------------------------------------------------------
  * 自动隐藏 / 边缘唤出
  * ------------------------------------------------------------------------ */
-/* "不隐藏区域"：窗口左边缘(x1)右侧、且与窗口同高度(y1~y2)的整条横带。
- * 鼠标落在这里都不隐藏——既包含窗口本身，也包含窗口右侧到屏幕右边缘的缝隙。 */
+/* "不隐藏区域"：鼠标在窗口矩形内，或在窗口与停靠侧屏幕边缘之间的缝隙内。
+ * 必须按左右两侧对称判断——若只按"窗口左边缘右侧"判断，窗口贴左边缘时
+ * rc.left≈0，整条横带覆盖几乎整个屏幕，鼠标在任意位置都被算作"在内"，
+ * 空闲计时被无限重置，左侧停靠就永远不会隐藏。 */
 static BOOL MouseInWindow(HWND h)
 {
     POINT pt;
     GetCursorPos(&pt);
     RECT rc;
     GetWindowRect(h, &rc);
-    return (pt.x >= rc.left) &&
-           (pt.y >= rc.top) && (pt.y <= rc.bottom);
+    int screenW = GetSystemMetrics(SM_CXSCREEN);
+
+    /* 鼠标在窗口矩形内 */
+    if (pt.x >= rc.left && pt.x <= rc.right &&
+        pt.y >= rc.top && pt.y <= rc.bottom)
+        return TRUE;
+
+    /* 同高度下，鼠标在窗口与停靠侧屏幕边缘之间的缝隙内也算"在内" */
+    if (pt.y >= rc.top && pt.y <= rc.bottom) {
+        if (rc.right >= screenW - MARGIN && pt.x >= rc.right)  /* 右停靠：右侧缝隙 */
+            return TRUE;
+        if (rc.left <= MARGIN && pt.x <= rc.left)              /* 左停靠：左侧缝隙 */
+            return TRUE;
+    }
+    return FALSE;
 }
 
-/* 鼠标是否落在"屏幕右边缘 + 隐藏前窗口纵坐标范围"的唤出触发区 */
+/* 鼠标是否落在"停靠侧屏幕边缘 + 隐藏前窗口纵坐标范围"的唤出触发区 */
 static BOOL MouseInEdgeZone(void)
 {
     POINT pt;
     GetCursorPos(&pt);
     int screenW = GetSystemMetrics(SM_CXSCREEN);
-    BOOL inX = (pt.x >= screenW - EDGE_W);
+    BOOL inX = (g_dockSide == DOCK_RIGHT)
+             ? (pt.x >= screenW - EDGE_W)      /* 右边缘触发带 */
+             : (pt.x <= EDGE_W);               /* 左边缘触发带 */
     BOOL inY = (pt.y >= g_hideY - EDGE_TOL) &&
                (pt.y <= g_hideY + g_winH + EDGE_TOL);
     return inX && inY;
 }
 
-/* 启动一次滑动动画；dir > 0 向右隐藏，dir < 0 向左唤出 */
+/* 判断窗口当前是否贴近屏幕左/右边缘（距离不超过 MARGIN）。
+ * 只有贴边时才允许自动隐藏；停在屏幕中间则常驻不隐藏。 */
+static int DockSideAt(HWND h)
+{
+    RECT rc;
+    GetWindowRect(h, &rc);
+    int screenW = GetSystemMetrics(SM_CXSCREEN);
+    if (rc.right >= screenW - MARGIN) return DOCK_RIGHT;  /* 贴右边缘 */
+    if (rc.left <= MARGIN)            return DOCK_LEFT;   /* 贴左边缘 */
+    return -1;                                            /* 在中间：不隐藏 */
+}
+
+/* 启动一次水平滑动动画；dir 为 +1 向右、-1 向左，targetX 为目标横坐标 */
 static void StartSlide(HWND h, int dir, int targetX)
 {
     g_slideStep = dir * SLIDE_STEP;
@@ -372,6 +407,31 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
 
+    case WM_EXITSIZEMOVE: {
+        /* 拖动窗口结束（松手）时：若窗口离某侧屏幕边缘不足 MARGIN
+         * （包括被拖到屏幕外），把它吸附到距该侧边缘正好 MARGIN 的位置，
+         * 之后从这个位置开始隐藏；唤出时也恢复到这个 MARGIN 位置。 */
+        RECT rc;
+        GetWindowRect(h, &rc);
+        int screenW = GetSystemMetrics(SM_CXSCREEN);
+        int nx = rc.left;
+        if (rc.right > screenW - MARGIN) {
+            /* 靠右（含拖出右侧）：右边缘对齐到 screenW - MARGIN */
+            nx = screenW - MARGIN - (rc.right - rc.left);
+        }
+        else if (rc.left < MARGIN) {
+            /* 靠左（含拖出左侧）：左边缘对齐到 MARGIN */
+            nx = MARGIN;
+        }
+        if (nx != rc.left) {
+            SetWindowPos(h, NULL, nx, rc.top, 0, 0,
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        /* 吸附后重置空闲计时，从新位置重新计算 2 秒 */
+        g_idleSince = GetTickCount();
+        return 0;
+    }
+
     case WM_TIMER:
         if (w == ID_TIMER) {
             /* 音量同步（系统别处改动时跟随） */
@@ -397,23 +457,36 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (!g_autoHide || g_slideStep != 0) return 0;
 
             if (g_slideState == SLIDE_SHOWN) {
-                if (MouseInWindow(h)) {
-                    /* 鼠标在不隐藏区域：重置空闲计时 */
+                /* 窗口不在左右边缘（在屏幕中间）时不隐藏，并重置空闲计时 */
+                int side = DockSideAt(h);
+                if (side < 0 || MouseInWindow(h)) {
                     g_idleSince = GetTickCount();
                 }
                 else if (GetTickCount() - g_idleSince >= IDLE_MS) {
-                    /* 鼠标离开满 IDLE_MS：记录当前 Y，从当前位置直接向右滑出 */
+                    /* 贴边且鼠标离开满 IDLE_MS：记录完整位置，向该侧滑出屏幕 */
                     RECT rcNow;
                     GetWindowRect(h, &rcNow);
+                    g_hideX = rcNow.left;
                     g_hideY = rcNow.top;
-                    StartSlide(h, 1, g_hiddenX);
+                    g_dockSide = side;
+                    if (g_dockSide == DOCK_RIGHT) {
+                        /* 贴右边缘：向右滑出屏幕外 */
+                        g_hiddenX = GetSystemMetrics(SM_CXSCREEN);
+                        StartSlide(h, 1, g_hiddenX);
+                    } else {
+                        /* 贴左边缘：向左滑出屏幕外（窗口右边缘到 0 即完全移出） */
+                        g_hiddenX = -g_winW;
+                        StartSlide(h, -1, g_hiddenX);
+                    }
                 }
             }
             else if (g_slideState == SLIDE_HIDDEN) {
                 BOOL zone = MouseInEdgeZone();
                 /* 仅在鼠标"新进入"触发带时唤出，避免停留在边缘反复滑动 */
-                if (zone && !g_mouseInside)
-                    StartSlide(h, -1, g_homeX);  /* 回到贴近右边缘，Y 仍是隐藏前的 g_hideY */
+                if (zone && !g_mouseInside) {
+                    /* 回到隐藏前的完整位置（X/Y 都恢复） */
+                    StartSlide(h, (g_dockSide == DOCK_RIGHT) ? -1 : 1, g_hideX);
+                }
                 g_mouseInside = zone;
             }
         }
@@ -502,7 +575,9 @@ static void PlaceBottomRight(HWND h)
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     g_homeX = wa.right  - g_winW - MARGIN;
     g_homeY = wa.bottom - g_winH - MARGIN;
+    g_hideX = g_homeX;                      /* 初始：隐藏前位置即停靠位置 */
     g_hideY = g_homeY;                      /* 初始 Y，隐藏时会按当前位置更新 */
+    g_dockSide = DOCK_RIGHT;                /* 初始停靠右下角 */
     /* 隐藏位置：窗口整体移到屏幕右侧之外，一个像素也不留 */
     g_hiddenX = GetSystemMetrics(SM_CXSCREEN);
     g_slideState = SLIDE_SHOWN;
