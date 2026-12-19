@@ -392,17 +392,32 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 
     case WM_VSCROLL: {
         HWND src = (HWND)l;
+        WORD code = LOWORD(w);
+        /* 一次音量调节只在结束时响一声：TB_THUMBPOSITION 和 TB_ENDTRACK
+         * 会在松手时连续到达，用标志去重；键盘调节同样会收到 TB_ENDTRACK。 */
+        static BOOL s_volBeeped = TRUE;
         if (src == g_trackVol) {
             int pos = (int)SendMessageW(g_trackVol, TBM_GETPOS, 0, 0);
             g_lastVol = PosToPct(pos);
             vol_set(g_lastVol);
-            InvalidateRect(h, NULL, TRUE);
+            /* 图标是静态的，不随数值变化；滑块自身会重绘，无需整窗失效。
+             * 这里若 InvalidateRect 整窗，拖动时的连续 WM_VSCROLL 会触发
+             * 高频擦背景重绘，造成窗口闪烁。 */
+            if (code == TB_THUMBPOSITION || code == TB_ENDTRACK) {
+                if (!s_volBeeped) {
+                    /* 系统音经过当前主音量播放，响度即刚设置的音量大小。 */
+                    MessageBeep(MB_ICONASTERISK);
+                    s_volBeeped = TRUE;
+                }
+            }
+            else {
+                s_volBeeped = FALSE;   /* 正在调节（拖动/按键） */
+            }
         }
         else if (src == g_trackBri) {
             int pos = (int)SendMessageW(g_trackBri, TBM_GETPOS, 0, 0);
             g_lastBri = PosToPct(pos);
             bri_set(g_lastBri);
-            InvalidateRect(h, NULL, TRUE);
         }
         return 0;
     }
@@ -440,7 +455,6 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 if (v >= 0 && v != g_lastVol) {
                     g_lastVol = v;
                     SendMessageW(g_trackVol, TBM_SETPOS, TRUE, PctToPos(v));
-                    InvalidateRect(h, NULL, TRUE);
                 }
             }
             /* 亮度同步（稳定期内跳过回读，防 DDC/CI 延迟导致跳回） */
@@ -449,7 +463,6 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 if (v >= 0 && v != g_lastBri) {
                     g_lastBri = v;
                     SendMessageW(g_trackBri, TBM_SETPOS, TRUE, PctToPos(v));
-                    InvalidateRect(h, NULL, TRUE);
                 }
             }
 
@@ -670,7 +683,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,   /* 置顶 + 对话框式边框 */
         WND_CLASS,
         L"音量 / 亮度控制",
-        WS_CAPTION | WS_SYSMENU,               /* 标准标题栏 + 系统菜单/关闭按钮 */
+        WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,  /* 标题栏 + 关闭按钮；父窗口重绘不覆盖滑块子窗口 */
         0, 0, g_winW, g_winH,
         host, NULL, inst, NULL);               /* 以隐藏宿主为 owner：不在任务栏显示 */
 
